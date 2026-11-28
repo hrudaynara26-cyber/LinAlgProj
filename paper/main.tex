@@ -1,0 +1,364 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\captionsetup{font=small,labelfont=bf}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\one}{\mathbf{1}}
+\newcommand{\softmax}{\operatorname{softmax}}
+\newcommand{\word}[1]{\textit{#1}}
+\newcommand{\mat}[1]{{\scriptsize\setlength{\arraycolsep}{3pt}#1}}
+
+\lstset{language=Python, basicstyle=\ttfamily\scriptsize, keywordstyle=\color{blue!60!black}\bfseries,
+  commentstyle=\color{gray}\itshape, stringstyle=\color{red!60!black}, numbers=left,
+  numberstyle=\tiny\color{gray}, frame=single, rulecolor=\color{gray!40}, breaklines=true,
+  showstringspaces=false, columns=fullflexible}
+
+\title{\textbf{The Linear Algebra of Self-Attention}\\[2pt]\large 21-241 Final Project (Project 12)}
+\author{[Your Name(s)]}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\section{Introduction}
+% =====================================================================
+Language models represent each word of a sentence as a vector. \emph{Self-attention}
+\cite{vaswani} lets every word build a new vector by looking at the other words in the
+same sentence: it compares words using dot products, turns the comparisons into weights,
+and takes weighted averages. In this project we implement a small self-attention layer
+from scratch in Python with NumPy, run it on a seven-word sentence, first with identity
+weight matrices and then with weight matrices we design by hand, and explain which parts
+of the computation are linear algebra and which part is not. As extensions we compare
+scaled and unscaled scores, implement causal masking, and compare the attention matrix
+with the Markov matrices used for PageRank in our course.
+
+% =====================================================================
+\section{Background}
+% =====================================================================
+\paragraph{Words as rows of a matrix.} A sentence with $n$ words is stored as an
+$n\times d$ matrix $X$ whose $i$-th row $\mathbf{x}_i^\top$ is the vector of word $i$.
+A linear map acts on every word at once by multiplication on the right: row $i$ of $XW$
+is $\mathbf{x}_i^\top W$.
+
+\paragraph{Dot products.} $\mathbf{x}\cdot\mathbf{y}=\|\mathbf{x}\|\|\mathbf{y}\|\cos\theta$
+is large when two vectors are long and point in similar directions. By the
+Cauchy--Schwarz inequality, $\mathbf{x}\cdot\mathbf{y}\le\|\mathbf{x}\|\|\mathbf{y}\|$
+\cite{strang}. For a matrix product, $(AB)_{ij}$ is the dot product of row $i$ of $A$ with
+column $j$ of $B$, so $XX^\top$ contains the dot products of all pairs of rows of $X$.
+
+\paragraph{Softmax.} For $\mathbf{a}\in\R^n$,
+$\softmax(\mathbf{a})_j = e^{a_j}/\sum_{k} e^{a_k}$. The output has positive entries that
+sum to $1$, larger inputs get larger weights, and adding the same constant $c$ to every
+entry changes nothing (the factor $e^c$ cancels). Softmax is \emph{not} linear: for
+example $\softmax(2\mathbf{a})\neq 2\,\softmax(\mathbf{a})$, since the right side sums
+to $2$.
+
+\paragraph{Stochastic matrices.} In our course, a Markov matrix has nonnegative entries
+and \emph{columns} summing to $1$ \cite{notes}. A matrix whose \emph{rows} sum to $1$ is
+called row-stochastic; it is row-stochastic exactly when its transpose is a Markov matrix.
+
+% =====================================================================
+\section{Self-attention}
+% =====================================================================
+Given $X\in\R^{n\times d}$ and weight matrices $W_Q,W_K,W_V\in\R^{d\times d}$,
+\begin{equation}
+Q=XW_Q,\quad K=XW_K,\quad V=XW_V,\qquad
+S=\frac{QK^\top}{\sqrt d},\qquad A=\softmax_{\text{row}}(S),\qquad Y=AV.
+\label{eq:attention}
+\end{equation}
+Row $i$ of $Q$, $K$, $V$ is the \emph{query}, \emph{key} and \emph{value} of word $i$.
+Entry by entry, $S_{ij}=\mathbf{q}_i\cdot\mathbf{k}_j/\sqrt d$ measures how well the
+query of word $i$ matches the key of word $j$; row $i$ of $A$ is the softmax of row $i$
+of $S$; and the new vector of word $i$ is the weighted average
+$\mathbf{y}_i=\sum_j A_{ij}\mathbf{v}_j$ \cite{alammar,threeblue}.
+Algorithm~\ref{alg:attn} writes this out with loops.
+
+\begin{algorithm}[h]
+\caption{Self-attention}
+\label{alg:attn}
+\begin{algorithmic}[1]
+\Require $X\in\R^{n\times d}$, $W_Q,W_K,W_V\in\R^{d\times d}$
+\State $Q\gets XW_Q$, $K\gets XW_K$, $V\gets XW_V$
+\For{$i=1,\dots,n$}
+  \State $s_j \gets (\mathbf{q}_i\cdot\mathbf{k}_j)/\sqrt d$ for $j=1,\dots,n$ \Comment{set $s_j=-\infty$ for $j>i$ if masking}
+  \State $w_j \gets e^{s_j-\max_l s_l}\big/\sum_l e^{s_l-\max_l s_l}$ for $j=1,\dots,n$ \Comment{softmax}
+  \State $\mathbf{y}_i\gets\sum_j w_j\mathbf{v}_j$
+\EndFor
+\State \Return $Y$ with rows $\mathbf{y}_i^\top$
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Dot products, matrix multiplication, and the nonlinear part.}
+\begin{itemize}
+  \item \textbf{Matrix multiplication:} $XW_Q$, $XW_K$, $XW_V$ apply the same linear map
+        to every word; $QK^\top$ computes all the scores at once; $AV$ forms linear
+        combinations of the value vectors.
+  \item \textbf{Dot products:} each score $S_{ij}=\mathbf{q}_i\cdot\mathbf{k}_j/\sqrt d$ is a
+        dot product between one query and one key.
+  \item \textbf{Nonlinear:} only the row-wise softmax. Everything before it is linear in
+        the queries and keys, and everything after it is linear in $V$.
+\end{itemize}
+
+\paragraph{Implementation choices.} Our code (Appendix~\ref{app:code}) uses only NumPy for
+the computation. Before exponentiating we subtract each row's maximum score; by the
+shift property of softmax this does not change $A$, but it prevents overflow (a naive
+softmax of $(1000,999)$ returns \texttt{nan}). For masking we set forbidden scores to
+$-\infty$, so that $e^{-\infty}=0$ gives them weight exactly $0$.
+
+% =====================================================================
+\section{Experiment 1: identity weights}
+% =====================================================================
+\paragraph{The sentence and the input matrix.} We use the sentence
+\begin{center}``\textbf{the hungry cat chased the small mouse}'' \qquad ($n=7$).\end{center}
+Random vectors would give heat maps with no meaning, so we hand-make vectors with
+$d=8$ features, in the order (\word{det}, \word{adj}, \word{noun}, \word{verb},
+\word{animal}, \word{small}, \word{hunger}, \word{motion}). A word gets a $1$ for each
+feature it has, e.g.\ \word{cat} $=(0,0,1,0,1,0,1,0)$. Since a dot product grows with the
+length of a vector, we rescale every row to the same length $\sqrt d=\sqrt8\approx2.83$,
+so no word is favoured just for having more features. The rows of $X$ are the words in
+order:
+\[
+X=\mat{\begin{bmatrix}
+2.83 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 \\
+0.00 & 2.00 & 0.00 & 0.00 & 0.00 & 0.00 & 2.00 & 0.00 \\
+0.00 & 0.00 & 1.63 & 0.00 & 1.63 & 0.00 & 1.63 & 0.00 \\
+0.00 & 0.00 & 0.00 & 2.00 & 0.00 & 0.00 & 0.00 & 2.00 \\
+2.83 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 & 0.00 \\
+0.00 & 2.00 & 0.00 & 0.00 & 0.00 & 2.00 & 0.00 & 0.00 \\
+0.00 & 0.00 & 1.63 & 0.00 & 1.63 & 1.63 & 0.00 & 0.00
+\end{bmatrix}}.
+\]
+
+\paragraph{Results.} With $W_Q=W_K=W_V=I_8$ we get $Q=K=V=X$, so $S=XX^\top/\sqrt8$:
+\[
+S=\mat{\begin{bmatrix}
+2.83 & 0.00 & 0.00 & 0.00 & 2.83 & 0.00 & 0.00 \\
+0.00 & 2.83 & 1.15 & 0.00 & 0.00 & 1.41 & 0.00 \\
+0.00 & 1.15 & 2.83 & 0.00 & 0.00 & 0.00 & 1.89 \\
+0.00 & 0.00 & 0.00 & 2.83 & 0.00 & 0.00 & 0.00 \\
+2.83 & 0.00 & 0.00 & 0.00 & 2.83 & 0.00 & 0.00 \\
+0.00 & 1.41 & 0.00 & 0.00 & 0.00 & 2.83 & 1.15 \\
+0.00 & 0.00 & 1.89 & 0.00 & 0.00 & 1.15 & 2.83
+\end{bmatrix}},\qquad
+A=\mat{\begin{bmatrix}
+0.44 & 0.03 & 0.03 & 0.03 & 0.44 & 0.03 & 0.03 \\
+0.04 & 0.60 & 0.11 & 0.04 & 0.04 & 0.15 & 0.04 \\
+0.03 & 0.10 & 0.55 & 0.03 & 0.03 & 0.03 & 0.21 \\
+0.04 & 0.04 & 0.04 & 0.74 & 0.04 & 0.04 & 0.04 \\
+0.44 & 0.03 & 0.03 & 0.03 & 0.44 & 0.03 & 0.03 \\
+0.04 & 0.15 & 0.04 & 0.04 & 0.04 & 0.60 & 0.11 \\
+0.03 & 0.03 & 0.21 & 0.03 & 0.03 & 0.10 & 0.55
+\end{bmatrix}},
+\]
+\[
+Y=AV=\mat{\begin{bmatrix}
+2.46 & 0.10 & 0.08 & 0.05 & 0.08 & 0.09 & 0.09 & 0.05 \\
+0.20 & 1.49 & 0.24 & 0.07 & 0.24 & 0.35 & 1.38 & 0.07 \\
+0.18 & 0.27 & 1.25 & 0.07 & 1.25 & 0.42 & 1.11 & 0.07 \\
+0.25 & 0.17 & 0.14 & 1.48 & 0.14 & 0.16 & 0.16 & 1.48 \\
+2.46 & 0.10 & 0.08 & 0.05 & 0.08 & 0.09 & 0.09 & 0.05 \\
+0.20 & 1.49 & 0.24 & 0.07 & 0.24 & 1.38 & 0.35 & 0.07 \\
+0.18 & 0.27 & 1.25 & 0.07 & 1.25 & 1.11 & 0.42 & 0.07
+\end{bmatrix}}.
+\]
+For example, \word{cat} and \word{mouse} share the features \word{noun} and
+\word{animal}, so $S_{\text{cat},\text{mouse}}=\tfrac{8}{3}\cdot2/\sqrt8=1.89$. Row
+\word{cat} of $S$ is $(0,1.15,2.83,0,0,0,1.89)$; exponentiating gives
+$(1,3.17,16.9,1,1,1,6.59)$ with sum $30.7$, so \word{cat} puts weight
+$16.9/30.7=0.55$ on itself and $6.59/30.7=0.21$ on \word{mouse}.
+
+\paragraph{Interpretation.} The heat map (Figure~\ref{fig:main}, left) is dominated by
+the diagonal: every word attends mostly to itself. This is forced by Cauchy--Schwarz:
+all rows have length $\sqrt8$, so $\mathbf{x}_i\cdot\mathbf{x}_j\le 8=\mathbf{x}_i\cdot\mathbf{x}_i$,
+with equality only when the two words are identical (the two copies of \word{the} split
+their weight $0.44/0.44$). Off the diagonal, words with shared features attend to each
+other (\word{cat}/\word{mouse}, \word{hungry}/\word{small}), and \word{chased}, which
+shares no feature with any other word, keeps $0.74$ on itself. The outputs $Y$ are mostly
+copies of the inputs. With identity weights, attention can only say ``look at words like
+me''.
+
+% =====================================================================
+\section{Experiment 2: designed weight matrices}
+% =====================================================================
+\paragraph{The matrices.} Since $S_{ij}=\mathbf{x}_i^\top(W_QW_K^\top)\mathbf{x}_j/\sqrt d$,
+the scores depend only on $M=W_QW_K^\top$, and the entry $M_{ab}$ rewards a word with
+feature $a$ for looking at a word with feature $b$. We choose
+\[
+W_Q=\mat{\begin{bmatrix}
+0 & 0 & 2.0 & 0 & 0 & 0 & 0 & 0 \\
+0 & 0 & 2.0 & 0 & 0 & 0 & 0 & 0 \\
+0 & 0 & 0 & 2.0 & 0 & 0 & 0 & 0 \\
+0 & 0 & 2.0 & 0 & 0 & 0 & 0 & 0 \\
+0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 \\
+0 & 0 & 0 & 0 & 0 & 1.5 & 0 & 0 \\
+0 & 0 & 0 & 0 & 0 & 0 & 1.5 & 0 \\
+0 & 0 & 0 & 0 & 0 & 0 & 0 & 0
+\end{bmatrix}},
+\]
+\[
+W_K=\operatorname{diag}(0,0,1,1,0,1,1,0),\qquad W_V=\operatorname{diag}(0,0,0,0,1,1,1,1).
+\]
+(Rows and columns are in the feature order above.)
+
+\paragraph{How the matrices change the vectors.}
+\begin{itemize}
+  \item \textbf{Queries} ($W_Q$): row $a$ of $W_Q$ says what a word with feature $a$ is
+        \emph{looking for}. Determiners, adjectives and verbs look for nouns (entries
+        $2$ in the \word{noun} column), nouns look for verbs, and the \word{hunger} and
+        \word{small} features look for themselves (entries $1.5$). Multiplying by $W_Q$
+        replaces ``what I am'' by ``what I want''.
+  \item \textbf{Keys} ($W_K$): a projection that keeps only the features a word can be
+        found by (\word{noun}, \word{verb}, \word{small}, \word{hunger}).
+  \item \textbf{Values} ($W_V$): a projection onto the four meaning features, so words
+        pass along \emph{what they mean}, not their grammatical role.
+\end{itemize}
+Here $M=W_QW_K^\top=W_Q$, which is not symmetric: an adjective looks for a noun, but a
+noun does not look for adjectives.
+
+\paragraph{Results.}
+\[
+S=\mat{\begin{bmatrix}
+0.00 & 0.00 & 3.27 & 0.00 & 0.00 & 0.00 & 3.27 \\
+0.00 & 2.12 & 4.04 & 0.00 & 0.00 & 0.00 & 2.31 \\
+0.00 & 1.73 & 1.41 & 2.31 & 0.00 & 0.00 & 0.00 \\
+0.00 & 0.00 & 2.31 & 0.00 & 0.00 & 0.00 & 2.31 \\
+0.00 & 0.00 & 3.27 & 0.00 & 0.00 & 0.00 & 3.27 \\
+0.00 & 0.00 & 2.31 & 0.00 & 0.00 & 2.12 & 4.04 \\
+0.00 & 0.00 & 0.00 & 2.31 & 0.00 & 1.73 & 1.41
+\end{bmatrix}},\qquad A=\mat{\begin{bmatrix}
+0.02 & 0.02 & 0.46 & 0.02 & 0.02 & 0.02 & 0.46 \\
+0.01 & 0.11 & 0.72 & 0.01 & 0.01 & 0.01 & 0.13 \\
+0.04 & 0.24 & 0.17 & 0.42 & 0.04 & 0.04 & 0.04 \\
+0.04 & 0.04 & 0.40 & 0.04 & 0.04 & 0.04 & 0.40 \\
+0.02 & 0.02 & 0.46 & 0.02 & 0.02 & 0.02 & 0.46 \\
+0.01 & 0.01 & 0.13 & 0.01 & 0.01 & 0.11 & 0.72 \\
+0.04 & 0.04 & 0.04 & 0.42 & 0.04 & 0.24 & 0.17
+\end{bmatrix}},
+\]
+\[
+Y=AV=\mat{\begin{bmatrix}
+0.00 & 0.00 & 0.00 & 0.00 & 1.49 & 0.78 & 0.78 & 0.03 \\
+0.00 & 0.00 & 0.00 & 0.00 & 1.38 & 0.23 & 1.38 & 0.03 \\
+0.00 & 0.00 & 0.00 & 0.00 & 0.35 & 0.15 & 0.76 & 0.84 \\
+0.00 & 0.00 & 0.00 & 0.00 & 1.31 & 0.73 & 0.73 & 0.08 \\
+0.00 & 0.00 & 0.00 & 0.00 & 1.49 & 0.78 & 0.78 & 0.03 \\
+0.00 & 0.00 & 0.00 & 0.00 & 1.38 & 1.38 & 0.23 & 0.03 \\
+0.00 & 0.00 & 0.00 & 0.00 & 0.35 & 0.76 & 0.15 & 0.84
+\end{bmatrix}}.
+\]
+For example, $\mathbf{x}_{\text{hungry}}^\top W_Q=4\,\mathbf{e}_{\text{noun}}^\top+3\,\mathbf{e}_{\text{hunger}}^\top$,
+which matches \word{cat} on two features but \word{mouse} on only one, giving scores
+$4.04$ and $2.31$ and weights $0.72$ and $0.13$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{../figures/heatmaps_main.png}
+\caption{Attention weights $A$. Row $i$ shows where word $i$ looks; each row sums to 1.}
+\label{fig:main}
+\end{figure}
+
+\paragraph{Interpretation.} The heat map (Figure~\ref{fig:main}, right) now reads like
+grammar. Adjectives find their nouns (\word{hungry}$\to$\word{cat} $0.72$,
+\word{small}$\to$\word{mouse} $0.72$), the verb looks at both of its nouns
+(\word{chased}$\to$\word{cat}, \word{mouse}: $0.40$ each), and the nouns look at the verb
+(\word{cat}$\to$\word{chased} $0.42$). Attention is not symmetric:
+$A_{\text{hungry},\text{cat}}=0.72$ but $A_{\text{cat},\text{hungry}}=0.24$. Both copies of
+\word{the} split their weight between the two nouns, because attention has no notion of
+word order: a word cannot tell which noun comes right after it. In the outputs, the
+grammar columns are $0$ because of $W_V$, and meaning has moved between words:
+\word{hungry} now has \word{animal}$\,=1.38$ although its own vector had no animal
+feature, and \word{chased} has \word{animal}$\,=1.31$ because its arguments are animals.
+
+% =====================================================================
+\section{Extensions}
+% =====================================================================
+\paragraph{Scaled vs.\ unscaled scores.} If the entries of $\mathbf{q},\mathbf{k}\in\R^d$
+are independent with mean $0$ and variance $1$, then $\mathbf{q}\cdot\mathbf{k}=\sum_i q_ik_i$
+is a sum of $d$ independent terms of variance $1$, so it has variance $d$
+\cite[footnote~4]{vaswani}. Large scores make softmax put almost all weight on the largest
+one, so dividing by $\sqrt d$ keeps the scores at a typical size of $1$ for every $d$.
+Without the scaling, our scores are multiplied by $\sqrt8\approx2.83$ and attention
+becomes nearly one-hot (Figure~\ref{fig:ext}, left): \word{hungry} puts $0.99$ on
+\word{cat} and the weaker relations disappear.
+
+\paragraph{Causal masking.} When generating text, a word may only look at itself and
+earlier words. Setting $S_{ij}=-\infty$ for $j>i$ makes $A$ lower triangular
+(Figure~\ref{fig:ext}, right). The first word can only see itself, so its row is
+$(1,0,\dots,0)$. \word{cat} can no longer see the later verb \word{chased}, so its weight
+moves to \word{hungry} ($0.53$), and the second \word{the} can only see one noun,
+\word{cat} ($0.87$). Each row still sums to $1$.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\textwidth]{../figures/heatmaps_extensions.png}
+\caption{Extensions with the designed weights: without the $1/\sqrt d$ scaling (left) and
+with a causal mask (right).}
+\label{fig:ext}
+\end{figure}
+
+\paragraph{Row-stochastic vs.\ column-stochastic.} Every row of $A$ is a softmax, so $A$
+has positive entries and rows summing to $1$: $A$ is row-stochastic and $A^\top$ is a
+Markov matrix in the course convention. In PageRank, the Google matrix
+$G=(1-p)M'+pB$ is column-stochastic and is made positive by the teleportation term
+$pB$ \cite{langville}. In attention, positivity comes for free from $e^x>0$. The two
+are used differently: PageRank multiplies by $G$ over and over to reach a steady state,
+while attention applies $A$ once, to mix the value vectors. Reading $A$ as a random walk
+on the words (from word $i$, move to word $j$ with probability $A_{ij}$), the steady
+state of $A^\top$ is a ``PageRank for words''. For our designed weights, the Power method
+on $A^\top$ ranks \word{cat} and \word{mouse} highest ($0.26$ each), then \word{chased}
+($0.23$), and each \word{the} lowest ($0.03$), since nothing looks for determiners.
+
+% =====================================================================
+\section{Conclusion}
+% =====================================================================
+Self-attention is mostly linear algebra from this course. Matrix multiplication
+transforms the words into queries, keys and values. Dot products compare every query with
+every key. A row-wise softmax, the only nonlinear step, turns the scores into a
+row-stochastic matrix. A final matrix product averages the values. With identity weights,
+Cauchy--Schwarz makes every word attend mostly to itself. Choosing $W_Q$ and $W_K$, which
+together define the matrix $M=W_QW_K^\top$, lets words look for \emph{other} kinds of
+words, and $W_V$ decides what information is passed along. The $1/\sqrt d$ factor keeps
+the scores from growing with $d$. Masking makes $A$ lower triangular. And the attention
+matrix is a row-stochastic cousin of the Markov matrices behind PageRank. In real models
+$W_Q,W_K,W_V$ are learned from data rather than designed by hand, and word order is
+added separately.
+
+\paragraph{Use of AI tools.} [Describe here how AI tools were used, as permitted by the
+instructor.]
+
+\begin{thebibliography}{9}
+\bibitem{notes} 21-241 course lecture notes (dot products, matrix multiplication, linear
+  transformations, Markov matrices and PageRank), Carnegie Mellon University, Fall 2026.
+\bibitem{strang} G.~Strang, \emph{Linear Algebra and Its Applications}, 4th ed., Thomson
+  Brooks/Cole, 2006.
+\bibitem{vaswani} A.~Vaswani, N.~Shazeer, N.~Parmar, J.~Uszkoreit, L.~Jones, A.~N.~Gomez,
+  {\L}.~Kaiser, I.~Polosukhin, Attention is all you need, \emph{Advances in Neural
+  Information Processing Systems 30}, 2017. arXiv:1706.03762.
+\bibitem{alammar} J.~Alammar, The Illustrated Transformer, 2018.
+  \url{https://jalammar.github.io/illustrated-transformer/}
+\bibitem{threeblue} G.~Sanderson (3Blue1Brown), Attention in transformers, step-by-step,
+  Deep Learning Chapter 6, 2024. \url{https://www.3blue1brown.com/lessons/attention}
+\bibitem{langville} A.~N.~Langville, C.~D.~Meyer, \emph{Google's PageRank and Beyond},
+  Princeton University Press, 2006.
+\end{thebibliography}
+
+\appendix
+\section{Code}
+\label{app:code}
+Running \texttt{python code/self\_attention.py} prints every matrix in this paper and
+saves both figures (as PNG files in \texttt{figures/}).
+\lstinputlisting{../code/self_attention.py}
+
+\end{document}
